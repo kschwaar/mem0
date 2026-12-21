@@ -252,7 +252,7 @@ export class RerankerFactory {
       llmProvider = nested.provider || config.provider || "openai";
       llmConfig = { ...(nested.config || {}) };
       if (llmConfig.model === undefined) {
-        llmConfig.model = config.model ?? "gpt-5-mini";
+        llmConfig.model = config.model ?? "gpt-6-luna";
       }
       if (llmConfig.temperature === undefined) {
         llmConfig.temperature = config.temperature ?? 0.0;
@@ -266,7 +266,7 @@ export class RerankerFactory {
     } else {
       llmProvider = config.provider || "openai";
       llmConfig = {
-        model: config.model ?? "gpt-5-mini",
+        model: config.model ?? "gpt-6-luna",
         temperature: config.temperature ?? 0.0,
         maxTokens: config.maxTokens ?? 100,
       };

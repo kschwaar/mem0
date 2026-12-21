@@ -13,7 +13,7 @@ export class OpenAILLM implements LLM {
       baseURL: config.baseURL,
       ...(config.timeout != null && { timeout: config.timeout }),
     });
-    this.model = config.model || "gpt-5-mini";
+    this.model = config.model || "gpt-6-luna";
 
     traceRuntimeObject(this, "openai");
   }

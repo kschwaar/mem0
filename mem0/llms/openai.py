@@ -38,7 +38,7 @@ class OpenAILLM(LLMBase):
         super().__init__(config)
 
         if not self.config.model:
-            self.config.model = "gpt-5-mini"
+            self.config.model = "gpt-6-luna"
 
         client_options = {}
         if self.config.request_timeout is not None:
