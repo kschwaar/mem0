@@ -66,7 +66,11 @@ function createMemory(overrides: Partial<MemoryConfig> = {}): Memory {
     },
     vectorStore: {
       provider: "memory",
-      config: { collectionName: "test-init", dimension: 1536 },
+      config: {
+        collectionName: "test-init",
+        dimension: 1536,
+        dbPath: ":memory:",
+      },
     },
     llm: {
       provider: "openai",
@@ -91,7 +95,7 @@ describe("Memory - Initialization", () => {
       },
       vectorStore: {
         provider: "memory",
-        config: { collectionName: "test", dimension: 1536 },
+        config: { collectionName: "test", dimension: 1536, dbPath: ":memory:" },
       },
       llm: {
         provider: "openai",
