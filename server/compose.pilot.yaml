@@ -114,6 +114,7 @@ services:
             }
           }
         }
+      MEM0_OTLP_TRACES_ENDPOINT: ${MEM0_OTLP_TRACES_ENDPOINT:-}
       MEM0_RUNTIME_TRACING: "true"
       LANGFUSE_BASE_URL: http://host.docker.internal:4000
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:?Set LANGFUSE_PUBLIC_KEY in server/.env.pilot}

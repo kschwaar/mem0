@@ -49,6 +49,7 @@ from mem0.memory.notices import (
     get_temporal_feature_error_message,
     get_temporal_feature_error_message_async,
 )
+from mem0.memory.operation_tracing import memory_stage, trace_memory_operation
 from mem0.memory.setup import mem0_dir, setup_config
 from mem0.memory.storage import SQLiteManager
 from mem0.memory.telemetry import MEM0_TELEMETRY, capture_event
@@ -581,6 +582,7 @@ class _RelationshipGraphWriteMixin:
             logger.warning("Graph projection DELETE intent could not be prepared (%s)", type(error).__name__)
             return None
 
+    @trace_memory_operation("graph.publish")
     def _publish_graph_event(self, event_id, memory_text=None):
         if self._graph_write_hook is None or event_id is None:
             return
@@ -594,6 +596,7 @@ class _RelationshipGraphSearchMixin:
     _relationship_graph_search: Optional["RelationshipGraphSearch"]
     collection_name: str
 
+    @trace_memory_operation("search.graph")
     def _relationship_graph_inputs(self, query_entities, filters, candidate_memory_ids):
         if self._relationship_graph_search is None or not query_entities or not candidate_memory_ids:
             return {}, {}, 0.0
@@ -852,6 +855,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         except Exception as e:
             logger.warning(f"Entity store cleanup failed for memory_id={memory_id}: {e}")
 
+    @trace_memory_operation("persist.entities")
     def _link_entities_for_memory(self, memory_id, text, filters):
         """Extract entities from `text` and link them to `memory_id` in the
         entity store, scoped to `filters`. Simpler single-memory variant of
@@ -905,6 +909,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         # Use agent memory extraction if agent_id is present and there are assistant messages
         return has_agent_id and has_assistant_messages
 
+    @trace_memory_operation("add")
     def add(
         self,
         messages,
@@ -1028,6 +1033,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
             display_first_run_notice(self, "sync", "add")
         return {"results": vector_store_result}
 
+    @trace_memory_operation("add.vector_store")
     def _add_to_vector_store(self, messages, metadata, filters, infer, prompt=None):
         if not infer:
             returned_memories = []
@@ -1075,12 +1081,13 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         # Phase 1: Existing memory retrieval
         search_filters = {k: v for k, v in filters.items() if k in ("user_id", "agent_id", "run_id") and v}
         query_embedding = self.embedding_model.embed(parsed_messages, "search")
-        existing_results = self.vector_store.search(
-            query=parsed_messages,
-            vectors=query_embedding,
-            top_k=10,
-            filters=search_filters,
-        )
+        with memory_stage("vector.search"):
+            existing_results = self.vector_store.search(
+                query=parsed_messages,
+                vectors=query_embedding,
+                top_k=10,
+                filters=search_filters,
+            )
 
         # Map UUIDs to integers (anti-hallucination)
         existing_memories = []
@@ -1105,13 +1112,14 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         )
 
         try:
-            response = self.llm.generate_response(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                response_format={"type": "json_object"},
-            )
+            with memory_stage("add.extract"):
+                response = self.llm.generate_response(
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                )
         except Exception as e:
             # Re-raise so callers can implement provider fallback / retry.
             # The original silent ``return []`` made upstream callers unable to
@@ -1229,17 +1237,19 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         # never be reported back as a successful ADD.
         persisted_records = []
         try:
-            self.vector_store.insert(
-                vectors=all_vectors,
-                ids=all_ids,
-                payloads=all_payloads,
-            )
+            with memory_stage("vector.insert"):
+                self.vector_store.insert(
+                    vectors=all_vectors,
+                    ids=all_ids,
+                    payloads=all_payloads,
+                )
             persisted_records = records
         except Exception:
             # Fallback: insert one by one
             for rec in records:
                 try:
-                    self.vector_store.insert(vectors=[rec[2]], ids=[rec[0]], payloads=[rec[3]])
+                    with memory_stage("vector.insert"):
+                        self.vector_store.insert(vectors=[rec[2]], ids=[rec[0]], payloads=[rec[3]])
                     persisted_records.append(rec)
                 except Exception as e:
                     logger.error(f"Failed to insert memory {rec[0]}: {e}")
@@ -1263,12 +1273,14 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
             for r in persisted_records
         ]
         try:
-            self.db.batch_add_history(history_records)
+            with memory_stage("history.batch"):
+                self.db.batch_add_history(history_records)
         except Exception:
             # Fallback: add one by one
             for hr in history_records:
                 try:
-                    self.db.add_history(hr["memory_id"], None, hr["new_memory"], "ADD", created_at=hr.get("created_at"))
+                    with memory_stage("history.write"):
+                        self.db.add_history(hr["memory_id"], None, hr["new_memory"], "ADD", created_at=hr.get("created_at"))
                 except Exception as e:
                     logger.error(f"Failed to add history for {hr['memory_id']}: {e}")
 
@@ -1566,6 +1578,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
 
         return formatted_memories
 
+    @trace_memory_operation("search")
     def search(
         self,
         query: str,
@@ -1673,7 +1686,8 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         # Apply reranking if enabled and reranker is available
         if rerank and self.reranker and original_memories:
             try:
-                reranked_memories = self.reranker.rerank(query, original_memories, limit)
+                with memory_stage("search.rerank"):
+                    reranked_memories = self.reranker.rerank(query, original_memories, limit)
                 original_memories = reranked_memories
             except Exception as e:
                 logger.warning(f"Reranking failed, using original results: {e}")
@@ -1806,6 +1820,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
                 return True
         return False
 
+    @trace_memory_operation("search.vector_store")
     def _search_vector_store(self, query, filters, limit, threshold=0.1, explain=False, show_expired=False):
         # Guard against None threshold (backward compat)
         if threshold is None:
@@ -1820,14 +1835,16 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
 
         # Step 3: Semantic search (over-fetch for scoring pool)
         internal_limit = max(limit * 4, 60)
-        semantic_results = self.vector_store.search(
-            query=query, vectors=embeddings, top_k=internal_limit, filters=filters
-        )
+        with memory_stage("vector.search"):
+            semantic_results = self.vector_store.search(
+                query=query, vectors=embeddings, top_k=internal_limit, filters=filters
+            )
 
         # Step 4: Keyword search (if store supports it)
-        keyword_results = self.vector_store.keyword_search(
-            query=query_lemmatized, top_k=internal_limit, filters=filters
-        )
+        with memory_stage("vector.keyword"):
+            keyword_results = self.vector_store.keyword_search(
+                query=query_lemmatized, top_k=internal_limit, filters=filters
+            )
 
         # Step 5: Compute BM25 scores from keyword results
         bm25_scores = {}
@@ -1933,6 +1950,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
 
         return original_memories
 
+    @trace_memory_operation("search.entity_boosts")
     def _compute_entity_boosts(self, query_entities, filters):
         """Compute per-memory entity boosts from entity store search.
 
@@ -2159,6 +2177,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         display_first_run_notice(self, "sync", "history")
         return history
 
+    @trace_memory_operation("persist.create")
     def _create_memory(self, data, existing_embeddings, metadata=None):
         logger.debug(f"Creating memory with {data=}")
         if data in existing_embeddings:
@@ -2175,21 +2194,23 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
         new_metadata["text_lemmatized"] = lemmatize_for_bm25(data)
         graph_event = self._prepare_graph_add(memory_id, new_metadata["hash"], new_metadata)
 
-        self.vector_store.insert(
-            vectors=[embeddings],
-            ids=[memory_id],
-            payloads=[new_metadata],
-        )
-        self.db.add_history(
-            memory_id,
-            None,
-            data,
-            "ADD",
-            created_at=new_metadata.get("created_at"),
-            updated_at=new_metadata.get("updated_at"),
-            actor_id=new_metadata.get("actor_id"),
-            role=new_metadata.get("role"),
-        )
+        with memory_stage("vector.insert"):
+            self.vector_store.insert(
+                vectors=[embeddings],
+                ids=[memory_id],
+                payloads=[new_metadata],
+            )
+        with memory_stage("history.write"):
+            self.db.add_history(
+                memory_id,
+                None,
+                data,
+                "ADD",
+                created_at=new_metadata.get("created_at"),
+                updated_at=new_metadata.get("updated_at"),
+                actor_id=new_metadata.get("actor_id"),
+                role=new_metadata.get("role"),
+            )
         self._publish_graph_event(graph_event, memory_text=data)
         return memory_id
 
@@ -2238,6 +2259,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
 
         return result
 
+    @trace_memory_operation("persist.update")
     def _update_memory(self, memory_id, data, existing_embeddings, metadata=None):
         logger.info(f"Updating memory with {data=}")
 
@@ -2313,6 +2335,7 @@ class Memory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, Memory
 
         return memory_id
 
+    @trace_memory_operation("persist.delete")
     def _delete_memory(self, memory_id, existing_memory=None):
         logger.info(f"Deleting memory with {memory_id=}")
         if existing_memory is None:
@@ -2633,6 +2656,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
         except Exception as e:
             logger.warning(f"Entity store cleanup failed for memory_id={memory_id} (async): {e}")
 
+    @trace_memory_operation("persist.entities")
     async def _link_entities_for_memory(self, memory_id, text, filters):
         """Async variant of `Memory._link_entities_for_memory`."""
         try:
@@ -2682,6 +2706,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
         # Use agent memory extraction if agent_id is present and there are assistant messages
         return has_agent_id and has_assistant_messages
 
+    @trace_memory_operation("add")
     async def add(
         self,
         messages,
@@ -2787,6 +2812,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
             await display_first_run_notice_async(self, "async", "add")
         return {"results": vector_store_result}
 
+    @trace_memory_operation("add.vector_store")
     async def _add_to_vector_store(
         self,
         messages: list,
@@ -2841,13 +2867,14 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
         # Phase 1: Existing memory retrieval
         search_filters = {k: v for k, v in effective_filters.items() if k in ("user_id", "agent_id", "run_id") and v}
         query_embedding = await asyncio.to_thread(self.embedding_model.embed, parsed_messages, "search")
-        existing_results = await asyncio.to_thread(
-            self.vector_store.search,
-            query=parsed_messages,
-            vectors=query_embedding,
-            top_k=10,
-            filters=search_filters,
-        )
+        with memory_stage("vector.search"):
+            existing_results = await asyncio.to_thread(
+                self.vector_store.search,
+                query=parsed_messages,
+                vectors=query_embedding,
+                top_k=10,
+                filters=search_filters,
+            )
 
         # Map UUIDs to integers (anti-hallucination)
         existing_memories = []
@@ -2872,14 +2899,15 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
         )
 
         try:
-            response = await asyncio.to_thread(
-                self.llm.generate_response,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                response_format={"type": "json_object"},
-            )
+            with memory_stage("add.extract"):
+                response = await asyncio.to_thread(
+                    self.llm.generate_response,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                )
         except Exception as e:
             # Re-raise so callers can implement provider fallback / retry
             # (see sync counterpart for rationale).
@@ -2997,19 +3025,21 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
         # never be reported back as a successful ADD.
         persisted_records = []
         try:
-            await asyncio.to_thread(
-                self.vector_store.insert,
-                vectors=all_vectors,
-                ids=all_ids,
-                payloads=all_payloads,
-            )
+            with memory_stage("vector.insert"):
+                await asyncio.to_thread(
+                    self.vector_store.insert,
+                    vectors=all_vectors,
+                    ids=all_ids,
+                    payloads=all_payloads,
+                )
             persisted_records = records
         except Exception:
             for rec in records:
                 try:
-                    await asyncio.to_thread(
-                        self.vector_store.insert, vectors=[rec[2]], ids=[rec[0]], payloads=[rec[3]]
-                    )
+                    with memory_stage("vector.insert"):
+                        await asyncio.to_thread(
+                            self.vector_store.insert, vectors=[rec[2]], ids=[rec[0]], payloads=[rec[3]]
+                        )
                     persisted_records.append(rec)
                 except Exception as e:
                     logger.error(f"Failed to insert memory {rec[0]} (async): {e}")
@@ -3033,18 +3063,20 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
             for r in persisted_records
         ]
         try:
-            await asyncio.to_thread(self.db.batch_add_history, history_records)
+            with memory_stage("history.batch"):
+                await asyncio.to_thread(self.db.batch_add_history, history_records)
         except Exception:
             for hr in history_records:
                 try:
-                    await asyncio.to_thread(
-                        self.db.add_history,
-                        hr["memory_id"],
-                        None,
-                        hr["new_memory"],
-                        "ADD",
-                        created_at=hr.get("created_at"),
-                    )
+                    with memory_stage("history.write"):
+                        await asyncio.to_thread(
+                            self.db.add_history,
+                            hr["memory_id"],
+                            None,
+                            hr["new_memory"],
+                            "ADD",
+                            created_at=hr.get("created_at"),
+                        )
                 except Exception as e:
                     logger.error(f"Failed to add history for {hr['memory_id']} (async): {e}")
 
@@ -3345,6 +3377,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
 
         return formatted_memories
 
+    @trace_memory_operation("search")
     async def search(
         self,
         query: str,
@@ -3453,7 +3486,8 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
         if rerank and self.reranker and original_memories:
             try:
                 # Run reranking in thread pool to avoid blocking async loop
-                reranked_memories = await asyncio.to_thread(self.reranker.rerank, query, original_memories, limit)
+                with memory_stage("search.rerank"):
+                    reranked_memories = await asyncio.to_thread(self.reranker.rerank, query, original_memories, limit)
                 original_memories = reranked_memories
             except Exception as e:
                 logger.warning(f"Reranking failed, using original results: {e}")
@@ -3586,6 +3620,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
                 return True
         return False
 
+    @trace_memory_operation("search.vector_store")
     async def _search_vector_store(self, query, filters, limit, threshold=0.1, explain=False, show_expired=False):
         if threshold is None:
             threshold = 0.1
@@ -3599,14 +3634,16 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
 
         # Step 3: Semantic search (over-fetch)
         internal_limit = max(limit * 4, 60)
-        semantic_results = await asyncio.to_thread(
-            self.vector_store.search, query=query, vectors=embeddings, top_k=internal_limit, filters=filters
-        )
+        with memory_stage("vector.search"):
+            semantic_results = await asyncio.to_thread(
+                self.vector_store.search, query=query, vectors=embeddings, top_k=internal_limit, filters=filters
+            )
 
         # Step 4: Keyword search (if store supports it)
-        keyword_results = await asyncio.to_thread(
-            self.vector_store.keyword_search, query=query_lemmatized, top_k=internal_limit, filters=filters
-        )
+        with memory_stage("vector.keyword"):
+            keyword_results = await asyncio.to_thread(
+                self.vector_store.keyword_search, query=query_lemmatized, top_k=internal_limit, filters=filters
+            )
 
         # Step 5: Compute BM25 scores
         bm25_scores = {}
@@ -3712,6 +3749,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
 
         return original_memories
 
+    @trace_memory_operation("search.entity_boosts")
     async def _compute_entity_boosts_async(self, query_entities, filters):
         """Async version of entity boost computation."""
         seen = set()
@@ -3950,6 +3988,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
         await display_first_run_notice_async(self, "async", "history")
         return history
 
+    @trace_memory_operation("persist.create")
     async def _create_memory(self, data, existing_embeddings, metadata=None):
         logger.debug(f"Creating memory with {data=}")
         if data in existing_embeddings:
@@ -3972,24 +4011,26 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
             new_metadata,
         )
 
-        await asyncio.to_thread(
-            self.vector_store.insert,
-            vectors=[embeddings],
-            ids=[memory_id],
-            payloads=[new_metadata],
-        )
+        with memory_stage("vector.insert"):
+            await asyncio.to_thread(
+                self.vector_store.insert,
+                vectors=[embeddings],
+                ids=[memory_id],
+                payloads=[new_metadata],
+            )
 
-        await asyncio.to_thread(
-            self.db.add_history,
-            memory_id,
-            None,
-            data,
-            "ADD",
-            created_at=new_metadata.get("created_at"),
-            updated_at=new_metadata.get("updated_at"),
-            actor_id=new_metadata.get("actor_id"),
-            role=new_metadata.get("role"),
-        )
+        with memory_stage("history.write"):
+            await asyncio.to_thread(
+                self.db.add_history,
+                memory_id,
+                None,
+                data,
+                "ADD",
+                created_at=new_metadata.get("created_at"),
+                updated_at=new_metadata.get("updated_at"),
+                actor_id=new_metadata.get("actor_id"),
+                role=new_metadata.get("role"),
+            )
 
         await asyncio.to_thread(self._publish_graph_event, graph_event, data)
 
@@ -4057,6 +4098,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
 
         return result
 
+    @trace_memory_operation("persist.update")
     async def _update_memory(self, memory_id, data, existing_embeddings, metadata=None):
         logger.info(f"Updating memory with {data=}")
 
@@ -4135,6 +4177,7 @@ class AsyncMemory(_RelationshipGraphSearchMixin, _RelationshipGraphWriteMixin, M
 
         return memory_id
 
+    @trace_memory_operation("persist.delete")
     async def _delete_memory(self, memory_id, existing_memory=None, skip_entity_cleanup=False):
         logger.info(f"Deleting memory with {memory_id=}")
         if existing_memory is None:

@@ -1,8 +1,44 @@
-# Optional runtime tracing to local Langfuse
+# Optional runtime tracing to local Langfuse and Grafana Cloud
 
 Tracing is disabled by default. Opt-in instrumentation covers Python and Node
 provider boundaries and browser streaming operations. Export acknowledgement is
 not delivery proof: query Langfuse observations after a real inference call.
+
+## Python service through Alloy
+
+For Docker Desktop, put the following settings in the ignored Compose env file.
+The pilot already enables tracing and requires local Langfuse project keys.
+
+```dotenv
+MEM0_RUNTIME_TRACING=true
+MEM0_OTLP_TRACES_ENDPOINT=http://host.docker.internal:14319/v1/traces
+```
+
+Use 127.0.0.1 for a host process. Both Langfuse keys enable a second,
+independent export to local Langfuse. Omit both for Alloy alone. Without the
+OTLP endpoint the existing Langfuse-only configuration still works. Recreate
+the Mem0 container after changing its environment. To disable Cloud export,
+remove the endpoint and disable runtime tracing if no Langfuse keys are set.
+Product analytics use a separate MEM0_TELEMETRY switch.
+
+Install [mem0.alloy](mem0.alloy) alongside the existing Alloy configuration.
+Supply MEM0_GRAFANA_OTLP_URL (the Grafana Cloud gateway URL ending in /otlp),
+GRAFANA_CLOUD_INSTANCE_ID and GRAFANA_CLOUD_API_KEY to the Alloy service only.
+On this Mac the Homebrew wrapper sources config.env and fetches the two values
+from the grafana-instance-id and grafana-cloud-api-token Keychain entries.
+Validate the directory with those variables loaded before restarting Alloy.
+The PLM launcher retains its independent receiver on 14318.
+
+Only send trusted Mem0 spans to this loopback receiver. The transform limits
+resource and span attributes and clears status messages. Span names and events
+are still forwarded. Keep prompts, identifiers and exception details out of
+those fields. HTTP route templates and generated request IDs support correlation.
+
+Check Alloy's /metrics on port 12345 for otelcol_exporter_sent_spans_total
+and send failures. In Grafana Cloud Explore select Tempo and search with
+`{ resource.service.name = "mem0-python-sdk" }`. Inspect a trace by ID and
+compare it with local Langfuse after a real inference. Successful transport
+alone does not prove that a trace is queryable.
 
 ## Python service and SDK
 

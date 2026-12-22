@@ -61,3 +61,9 @@ def request_span(tracer, request_id, method, route):
 def http_status(span, code):
     if span is not None:
         _safe(lambda: span.set_attribute("http.response.status_code", code))
+
+
+def http_route(span, route):
+    """Set a matched route template without exposing request path values."""
+    if span is not None and isinstance(route, str) and route.startswith("/"):
+        _safe(lambda: span.set_attribute("http.route", route))

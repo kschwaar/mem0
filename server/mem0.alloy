@@ -1,0 +1,45 @@
+// Dedicated to the local Mem0 SDK. PLM owns 14318 independently.
+otelcol.receiver.otlp "mem0" {
+	http {
+		endpoint = "127.0.0.1:14319"
+	}
+
+	output {
+		traces = [otelcol.processor.transform.mem0.input]
+	}
+}
+
+otelcol.processor.transform "mem0" {
+	error_mode = "propagate"
+
+	trace_statements {
+		context    = "resource"
+		statements = [
+			`keep_keys(attributes, ["service.name", "service.version"])`,
+		]
+	}
+
+	trace_statements {
+		context    = "span"
+		statements = [
+			`keep_keys(attributes, ["http.route", "http.request.method", "http.response.status_code", "mem0.request_id", "mem0.outcome", "mem0.elapsed_ms", "mem0.error_type", "mem0.result_count", "mem0.provider.role", "mem0.provider.method", "mem0.provider.class", "mem0.attempt_scope", "langfuse.observation.model.name", "langfuse.observation.usage_details"])`,
+			`set(status.message, "")`,
+		]
+	}
+
+	output {
+		traces = [otelcol.exporter.otlphttp.mem0.input]
+	}
+}
+
+otelcol.exporter.otlphttp "mem0" {
+	client {
+		endpoint = sys.env("MEM0_GRAFANA_OTLP_URL")
+		auth     = otelcol.auth.basic.mem0.handler
+	}
+}
+
+otelcol.auth.basic "mem0" {
+	username = sys.env("GRAFANA_CLOUD_INSTANCE_ID")
+	password = sys.env("GRAFANA_CLOUD_API_KEY")
+}
