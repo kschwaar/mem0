@@ -8,12 +8,13 @@ Branch `feature/grafana-cloud-memory-tracing` from `personal/main`. Keep Langfus
 - [x] Export agent and supervisor — isolate OTLP and Langfuse exporters and test both paths.
 - [x] HTTP agent and supervisor — record resolved route templates on successful and failed requests.
 - [x] Supervisor — install and verify Alloy, test a synthetic span and check Cloud delivery.
-- [ ] Verify an authenticated add/search through the running Docker deployment and find the same trace in Tempo and Langfuse.
+- [x] Verify an authenticated add/search through the running Docker deployment and find the same trace in Tempo and Langfuse.
 
 ## Phase 2 • Memory operations
 
 - [x] Stages agent and supervisor — sync and async add/search spans, stage timings, result counts and privacy tests.
-- [ ] Validate stage coverage against actual provider, graph and storage operations.
+- [x] Validate real inference, embeddings, vector storage and history writes.
+- [ ] Exercise an enabled graph provider and reranker.
 
 ## Follow-up
 
@@ -33,3 +34,29 @@ exporter sent count from zero to 13. Docker trace `d5efa4da3131b6aa6b25e79b21ec1
 used mocked storage and inference. This verifies transport, not live retrieval
 or Cloud query visibility. The image lacked optional spaCy models.
 105 focused tests passed and Ruff passed. Both Compose configurations validated.
+
+## Live validation • 2026-12-22
+
+Ran two rounds against an isolated pilot Compose project with real oMLX
+Ministral and Qwen embeddings, Qdrant, PostgreSQL and local Langfuse. Used the
+installed Mem0 development and Qdrant images with the current source because
+the pilot pins were unavailable. Removed the test project and its volumes.
+
+Tempo and Langfuse returned identical span IDs and parents for all 56 spans
+across eight requests. No test content markers or configured credentials
+appeared in the checked payloads. Tempo indexing took longer than nine seconds
+on the repeat run. Retry by request ID before diagnosing missing exports.
+
+The first run exposed a three-field graph tuple counted as three search results.
+A failing regression test reproduced it. Restricting counts to result lists
+removed the misleading attribute. All 106 focused tests passed.
+
+| Repeat run | HTTP | Spans | Trace ID |
+| --- | --- | --- | --- |
+| Add one fact | 200 | 11 | `9dec88ba52665f3490f5759b4f19504d` |
+| Retrieve same memory ID | 200 | 8 | `6605afe5bb94b152ae09c2468e38898a` |
+| Different user, zero results | 200 | 8 | `bc2784d36e13d75387aa2f0bbd5288ed` |
+| Missing query | 422 | 1 | `1f03592dc84e2d58ef89d38260499d5b` |
+
+Graph and reranking providers were disabled. The graph helper spans measure
+local calls only. The live REST path used synchronous Memory operations.

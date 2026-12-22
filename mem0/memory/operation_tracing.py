@@ -30,7 +30,7 @@ def memory_stage(name):
 def _count(span, result):
     if isinstance(result, dict):
         result = result.get("results")
-    if isinstance(result, (list, tuple)):
+    if isinstance(result, list):
         span.set_attribute("mem0.result_count", len(result))
 
 

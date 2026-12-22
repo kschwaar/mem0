@@ -86,3 +86,18 @@ def test_operation_tree_and_privacy(monkeypatch):
             assert "private" not in span.to_json()
     finally:
         provider.shutdown()
+
+
+def test_graph_inputs_are_not_memory_results(monkeypatch):
+    from unittest.mock import Mock
+
+    from mem0.memory.main import Memory
+
+    span = Mock()
+    tracer = Mock()
+    tracer.start_span.return_value = span
+    monkeypatch.setattr(runtime, "current_tracer", lambda: tracer)
+    memory = Mock(_relationship_graph_search=None)
+    assert Memory._relationship_graph_inputs(memory, [], {}, []) == ({}, {}, 0.0)
+    span.end.assert_called_once()
+    assert "mem0.result_count" not in [call.args[0] for call in span.set_attribute.call_args_list]
