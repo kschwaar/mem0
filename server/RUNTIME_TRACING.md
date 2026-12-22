@@ -4,6 +4,34 @@ Tracing is disabled by default. Opt-in instrumentation covers Python and Node
 provider boundaries and browser streaming operations. Export acknowledgement is
 not delivery proof: query Langfuse observations after a real inference call.
 
+## First local-memory session
+
+From the repository root, use the development Compose project. Check the
+configuration without printing its credentials before starting the services.
+
+```sh
+cd server
+docker compose --profile local-memory config --quiet
+docker compose --profile local-memory up
+```
+
+The profile starts Qdrant and Neo4j alongside the API. Provider selection
+still comes from your environment. Alloy, oMLX and local Langfuse run
+separately. Use the ignored `server/.env` for the switches below. Shell
+variables take precedence over that file. Set `MEM0_TELEMETRY=false` to
+disable product analytics independently of the observability pipeline.
+
+1. Select **development** in the Mem0 dashboard and set the time range to
+   the session. The validation instance contains synthetic traffic.
+2. Run one add and one search through your usual agent. Check the request
+   summaries for the source, status and trace ID. Allow time for indexing.
+3. Open the trace in Tempo. Compare extraction, embedding, vector search
+   and persistence times. When Langfuse is enabled, find the same trace
+   there and compare provider usage.
+4. Record the model, memory profile and whether the retrieved context
+   actually helped. Compare similar requests across sessions before
+   changing thresholds. A nonempty result alone does not show usefulness.
+
 ## Python service through Alloy
 
 For Docker Desktop, put the following settings in the ignored Compose env file.
