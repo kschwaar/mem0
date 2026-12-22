@@ -401,7 +401,8 @@ async def log_requests(request: Request, call_next):
     status_code = 500
 
     # Do not put a raw path/query into tracing; it can contain personal IDs.
-    with request_span(_runtime_tracer, rid, request.method, "unresolved") as span:
+    source = request.headers.get("X-Application") or request.headers.get("X-Mem0-Source")
+    with request_span(_runtime_tracer, rid, request.method, "unresolved", source) as span:
         try:
             response = await call_next(request)
             status_code = response.status_code

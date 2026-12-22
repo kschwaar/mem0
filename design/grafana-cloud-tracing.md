@@ -16,11 +16,20 @@ Branch `feature/grafana-cloud-memory-tracing` from `personal/main`. Keep Langfus
 - [x] Validate real inference, embeddings, vector storage and history writes.
 - [ ] Exercise an enabled graph provider and reranker.
 
+## Phase 3 and 4 worklist
+
+- [x] Dashboard agent — draft classic Grafana dashboard.
+- [x] Attribution agent — allowlist client headers on server root spans.
+- [x] Supervisor — derive metrics and HTTP summary events from completed spans.
+- [x] Supervisor — verify Cloud labels, dashboard queries and distribution, logs and trace IDs.
+- [x] Supervisor — validate rollout settings and document residual gaps.
+
 ## Follow-up
 
 - [ ] TypeScript exporter parity and client correlation.
-- [ ] Phase 3 — bounded operation, token and latency metrics and Grafana Cloud dashboards.
-- [ ] Phase 4 — agent attribution, trace propagation and sanitized logs.
+- [x] Phase 3 — bounded operation, token and latency metrics and Grafana Cloud dashboards.
+- [x] Phase 4 — bounded agent attribution and HTTP summary logs linked to traces.
+- [ ] Phase 4 — client-side MCP instrumentation and trusted cross-process trace propagation.
 - [ ] Phase 5 — retrieval usefulness, deduplication and model cost evaluation.
 
 ## Verification record
@@ -60,3 +69,23 @@ removed the misleading attribute. All 106 focused tests passed.
 
 Graph and reranking providers were disabled. The graph helper spans measure
 local calls only. The live REST path used synchronous Memory operations.
+
+## Metrics and HTTP logs • live verification
+
+The development API is live with both signals. Pilot settings take effect on
+container creation. Alloy was reloaded on the existing port. The published
+dashboard UID is `mem0-operations-v1`. All 12 PromQL and LogQL queries across
+9 panels returned data when evaluated against the validation instance.
+
+The disposable pilot used local inference and Qdrant. A matching search and
+an isolated-user search produced one hit and one empty result. Cloud reported
+1,399 LLM input tokens, 32 output tokens and 36 embedding input tokens.
+The repeated test used the plugin header pair MEM0_PLUGIN and codex.
+Cloud metrics counted three 2xx requests and one 4xx request for codex.
+Loki and Tempo agreed on trace `2718af2bd6909315a2d8ea2e936e6dc3`.
+These requests simulated plugin headers. The MCP client itself was not run.
+
+Removed validation volumes. The development OpenAPI document returned 200
+with 34 routes. The absent /api/health endpoint returned 404. Both appeared
+in Loki with matching trace metadata. Successful pilot probes are filtered
+from HTTP summaries and counters. 109 focused tests passed.

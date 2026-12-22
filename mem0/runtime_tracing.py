@@ -137,6 +137,10 @@ def configure_tracing(env=None):
                 OTLPSpanExporter(endpoint=otlp_endpoint, headers={"Content-Type": "application/x-protobuf"}, timeout=5)
             )
         provider = TracerProvider(resource=Resource.create({"service.name": "mem0-python-sdk"}), shutdown_on_exit=False)
+        if otlp_endpoint and any(env.get(key) == "true" for key in ("MEM0_OTLP_METRICS", "MEM0_OTLP_HTTP_LOGS")):
+            from mem0.runtime_signals import configure_signals
+
+            provider.add_span_processor(configure_signals(otlp_endpoint, env))
         for exporter in exporters:
             provider.add_span_processor(
                 BatchSpanProcessor(

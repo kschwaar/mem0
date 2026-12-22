@@ -5,7 +5,14 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from runtime_tracing import http_route, http_status, request_span
+from runtime_tracing import http_route, http_status, request_span, sanitize_source
+
+
+def test_source_is_allowlisted_and_bounded():
+    assert sanitize_source("Codex") == "codex"
+    assert sanitize_source("claude-code") == "claude-code"
+    assert sanitize_source("anything-secret") == "other"
+    assert sanitize_source(None) == "unknown"
 
 
 def test_http_span_parents_inference_and_restores_context_after_error():

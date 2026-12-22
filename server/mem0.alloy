@@ -5,7 +5,9 @@ otelcol.receiver.otlp "mem0" {
 	}
 
 	output {
-		traces = [otelcol.processor.transform.mem0.input]
+		traces  = [otelcol.processor.transform.mem0.input]
+		metrics = [otelcol.exporter.otlphttp.mem0.input]
+		logs    = [otelcol.exporter.otlphttp.mem0.input]
 	}
 }
 
@@ -22,7 +24,7 @@ otelcol.processor.transform "mem0" {
 	trace_statements {
 		context    = "span"
 		statements = [
-			`keep_keys(attributes, ["http.route", "http.request.method", "http.response.status_code", "mem0.request_id", "mem0.outcome", "mem0.elapsed_ms", "mem0.error_type", "mem0.result_count", "mem0.provider.role", "mem0.provider.method", "mem0.provider.class", "mem0.attempt_scope", "langfuse.observation.model.name", "langfuse.observation.usage_details"])`,
+			`keep_keys(attributes, ["http.route", "http.request.method", "http.response.status_code", "mem0.request_id", "mem0.source", "mem0.outcome", "mem0.elapsed_ms", "mem0.error_type", "mem0.result_count", "mem0.provider.role", "mem0.provider.method", "mem0.provider.class", "mem0.attempt_scope", "langfuse.observation.model.name", "langfuse.observation.usage_details"])`,
 			`set(status.message, "")`,
 		]
 	}
