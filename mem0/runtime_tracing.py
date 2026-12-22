@@ -58,9 +58,9 @@ def set_runtime_tracer(tracer, request_id=None):
 
 
 def configure_tracing(env=None):
-    """Configure local Langfuse export; explicit configuration errors are raised.
+    """Configure local Langfuse and/or OTLP export; explicit errors are raised.
 
-    Opt in with ``MEM0_RUNTIME_TRACING=true`` and project keys. ``LANGFUSE_BASE_URL``
+    Opt in with ``MEM0_RUNTIME_TRACING=true`` and project keys or a local OTLP traces endpoint. ``LANGFUSE_BASE_URL``
     defaults to ``http://localhost:4000``. Repeated calls reuse the owned runtime.
     Lazy inference setup is best-effort; explicit callers can detect missing setup.
     """
@@ -93,8 +93,12 @@ def configure_tracing(env=None):
         except ValueError:
             raise ValueError("Runtime tracing requires a local Langfuse base URL") from None
         public, secret = env.get("LANGFUSE_PUBLIC_KEY", ""), env.get("LANGFUSE_SECRET_KEY", "")
-        if not public or not secret or any(c in public + secret for c in "\r\n") or ":" in public:
+        has_langfuse = bool(public or secret)
+        if has_langfuse and (not public or not secret or any(c in public + secret for c in "\r\n") or ":" in public):
             raise ValueError("Runtime tracing requires valid Langfuse credentials")
+        otlp_endpoint = env.get("MEM0_OTLP_TRACES_ENDPOINT")
+        if not has_langfuse and not otlp_endpoint:
+            raise ValueError("Runtime tracing requires Langfuse credentials or an OTLP traces endpoint")
         try:
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
                 OTLPSpanExporter,
@@ -105,22 +109,48 @@ def configure_tracing(env=None):
         except ImportError:
             raise RuntimeError("Install mem0ai[tracing] before enabling runtime tracing") from None
 
-        endpoint = f"{base_url.rstrip('/')}/api/public/otel/v1/traces"
-        headers = {
-            "Authorization": "Basic " + base64.b64encode(f"{public}:{secret}".encode()).decode(),
-            "x-langfuse-ingestion-version": "4",
-        }
-        exporter = OTLPSpanExporter(endpoint=endpoint, headers=headers, timeout=5)
-        provider = TracerProvider(resource=Resource.create({"service.name": "mem0-python-sdk"}), shutdown_on_exit=False)
-        provider.add_span_processor(
-            BatchSpanProcessor(
-                exporter,
-                max_queue_size=256,
-                max_export_batch_size=32,
-                schedule_delay_millis=1000,
-                export_timeout_millis=5000,
+        exporters = []
+        if has_langfuse:
+            endpoint = f"{base_url.rstrip('/')}/api/public/otel/v1/traces"
+            headers = {
+                "Authorization": "Basic " + base64.b64encode(f"{public}:{secret}".encode()).decode(),
+                "x-langfuse-ingestion-version": "4",
+            }
+            exporters.append(OTLPSpanExporter(endpoint=endpoint, headers=headers, timeout=5))
+        if otlp_endpoint:
+            try:
+                parsed_otlp = urlsplit(otlp_endpoint)
+                if (
+                    parsed_otlp.scheme not in {"http", "https"}
+                    or parsed_otlp.hostname not in {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
+                    or parsed_otlp.username is not None
+                    or parsed_otlp.password is not None
+                    or parsed_otlp.query
+                    or parsed_otlp.fragment
+                    or parsed_otlp.path != "/v1/traces"
+                    or (parsed_otlp.port is not None and not 1 <= parsed_otlp.port <= 65535)
+                ):
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("Runtime tracing requires a local OTLP traces endpoint") from None
+            exporters.append(
+                OTLPSpanExporter(endpoint=otlp_endpoint, headers={"Content-Type": "application/x-protobuf"}, timeout=5)
             )
-        )
+        provider = TracerProvider(resource=Resource.create({"service.name": "mem0-python-sdk"}), shutdown_on_exit=False)
+        if otlp_endpoint and any(env.get(key) == "true" for key in ("MEM0_OTLP_METRICS", "MEM0_OTLP_HTTP_LOGS")):
+            from mem0.runtime_signals import configure_signals
+
+            provider.add_span_processor(configure_signals(otlp_endpoint, env))
+        for exporter in exporters:
+            provider.add_span_processor(
+                BatchSpanProcessor(
+                    exporter,
+                    max_queue_size=256,
+                    max_export_batch_size=32,
+                    schedule_delay_millis=1000,
+                    export_timeout_millis=5000,
+                )
+            )
         _runtime = TracingRuntime(provider.get_tracer("mem0.runtime"), provider)
         instrument_sdk_calls()
         return _runtime

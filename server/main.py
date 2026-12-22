@@ -37,7 +37,7 @@ from routers import auth as auth_router
 from routers import entities as entities_router
 from routers import platform_compat as platform_compat_router
 from routers import requests as requests_router
-from runtime_tracing import http_status, request_span
+from runtime_tracing import http_route, http_status, request_span
 from schemas import MessageResponse
 from server_state import (
     get_current_config,
@@ -401,7 +401,8 @@ async def log_requests(request: Request, call_next):
     status_code = 500
 
     # Do not put a raw path/query into tracing; it can contain personal IDs.
-    with request_span(_runtime_tracer, rid, request.method, "unresolved") as span:
+    source = request.headers.get("X-Application") or request.headers.get("X-Mem0-Source")
+    with request_span(_runtime_tracer, rid, request.method, "unresolved", source) as span:
         try:
             response = await call_next(request)
             status_code = response.status_code
@@ -411,6 +412,7 @@ async def log_requests(request: Request, call_next):
             status_code = 500
             raise
         finally:
+            http_route(span, getattr(request.scope.get("route"), "path", None))
             http_status(span, status_code)
             request_id_var.reset(token)
             if _should_log_request(request):

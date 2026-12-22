@@ -5,7 +5,14 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from runtime_tracing import http_status, request_span
+from runtime_tracing import http_route, http_status, request_span, sanitize_source
+
+
+def test_source_is_allowlisted_and_bounded():
+    assert sanitize_source("Codex") == "codex"
+    assert sanitize_source("claude-code") == "claude-code"
+    assert sanitize_source("anything-secret") == "other"
+    assert sanitize_source(None) == "unknown"
 
 
 def test_http_span_parents_inference_and_restores_context_after_error():
@@ -18,7 +25,8 @@ def test_http_span_parents_inference_and_restores_context_after_error():
         with tracer.start_as_current_span("caller") as caller:
             caller_id = caller.get_span_context().span_id
             with pytest.raises(ValueError) as caught:
-                with request_span(tracer, "mem0_test", "POST", "/memories/{memory_id}") as root:
+                with request_span(tracer, "mem0_test", "POST", "unresolved") as root:
+                    http_route(root, "/memories/{memory_id}")
                     root_id = root.get_span_context().span_id
                     with tracer.start_as_current_span(
                         "inference", record_exception=False, set_status_on_exception=False

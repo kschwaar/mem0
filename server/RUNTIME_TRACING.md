@@ -1,8 +1,72 @@
-# Optional runtime tracing to local Langfuse
+# Optional runtime tracing to local Langfuse and Grafana Cloud
 
 Tracing is disabled by default. Opt-in instrumentation covers Python and Node
 provider boundaries and browser streaming operations. Export acknowledgement is
 not delivery proof: query Langfuse observations after a real inference call.
+
+## First local-memory session
+
+From the repository root, use the development Compose project. Check the
+configuration without printing its credentials before starting the services.
+
+```sh
+cd server
+docker compose --profile local-memory config --quiet
+docker compose --profile local-memory up
+```
+
+The profile starts Qdrant and Neo4j alongside the API. Provider selection
+still comes from your environment. Alloy, oMLX and local Langfuse run
+separately. Use the ignored `server/.env` for the switches below. Shell
+variables take precedence over that file. Set `MEM0_TELEMETRY=false` to
+disable product analytics independently of the observability pipeline.
+
+1. Select **development** in the Mem0 dashboard and set the time range to
+   the session. The validation instance contains synthetic traffic.
+2. Run one add and one search through your usual agent. Check the request
+   summaries for the source, status and trace ID. Allow time for indexing.
+3. Open the trace in Tempo. Compare extraction, embedding, vector search
+   and persistence times. When Langfuse is enabled, find the same trace
+   there and compare provider usage.
+4. Record the model, memory profile and whether the retrieved context
+   actually helped. Compare similar requests across sessions before
+   changing thresholds. A nonempty result alone does not show usefulness.
+
+## Python service through Alloy
+
+For Docker Desktop, put the following settings in the ignored Compose env file.
+The pilot already enables tracing and requires local Langfuse project keys.
+
+```dotenv
+MEM0_RUNTIME_TRACING=true
+MEM0_OTLP_TRACES_ENDPOINT=http://host.docker.internal:14319/v1/traces
+```
+
+Use 127.0.0.1 for a host process. Both Langfuse keys enable a second,
+independent export to local Langfuse. Omit both for Alloy alone. Without the
+OTLP endpoint the existing Langfuse-only configuration still works. Recreate
+the Mem0 container after changing its environment. To disable Cloud export,
+remove the endpoint and disable runtime tracing if no Langfuse keys are set.
+Product analytics use a separate MEM0_TELEMETRY switch.
+
+Install [mem0.alloy](mem0.alloy) alongside the existing Alloy configuration.
+Supply MEM0_GRAFANA_OTLP_URL (the Grafana Cloud gateway URL ending in /otlp),
+GRAFANA_CLOUD_INSTANCE_ID and GRAFANA_CLOUD_API_KEY to the Alloy service only.
+On this Mac the Homebrew wrapper sources config.env and fetches the two values
+from the grafana-instance-id and grafana-cloud-api-token Keychain entries.
+Validate the directory with those variables loaded before restarting Alloy.
+The PLM launcher retains its independent receiver on 14318.
+
+Only send trusted Mem0 spans to this loopback receiver. The transform limits
+resource and span attributes and clears status messages. Span names and events
+are still forwarded. Keep prompts, identifiers and exception details out of
+those fields. HTTP route templates and generated request IDs support correlation.
+
+Check Alloy's /metrics on port 12345 for otelcol_exporter_sent_spans_total
+and send failures. In Grafana Cloud Explore select Tempo and search with
+`{ resource.service.name = "mem0-python-sdk" }`. Inspect a trace by ID and
+compare it with local Langfuse after a real inference. Successful transport
+alone does not prove that a trace is queryable.
 
 ## Python service and SDK
 
@@ -166,3 +230,52 @@ settings; verify the effective redacted configuration before inference. The
 model/base URL and embedding dimensions must also match the selected baseline.
 Do not enable this configuration on an existing personal store as an evaluation
 shortcut. Tracing does not change LLM defaults or override persisted configuration.
+
+## Operational metrics and HTTP summaries
+
+The Python runtime can derive metrics and structured HTTP summaries from
+completed spans. These switches are independent and default to false. Both
+require runtime tracing and the local Alloy traces endpoint above. They use
+the same receiver on port 14319, with paths /v1/metrics and /v1/logs.
+
+```dotenv
+MEM0_OTLP_METRICS=true
+MEM0_OTLP_HTTP_LOGS=true
+```
+
+Use the updated [Alloy configuration](mem0.alloy) with a Grafana Cloud token
+authorized for the enabled signals. Only trusted local clients should use this
+receiver. Alloy forwards OTLP logs and metrics directly. The SDK emits one
+fixed-schema HTTP summary and never connects the application root logger.
+Summaries contain the route template, response status, elapsed milliseconds,
+bounded source, request ID and trace ID. Successful GET requests to /configure
+and /api/health are excluded from HTTP counters and summaries. Trace export
+still includes these endpoints. Langfuse receives traces only.
+
+The server prefers X-Application because the editor plugins share a generic
+X-Mem0-Source value. The latter is used when X-Application is missing.
+The allowlist covers codex, claude-code, cursor and openclaw. Other sources
+become other or unknown. Treat this as client-supplied attribution only.
+
+[Dashboard JSON](grafana/mem0-overview.json) uses grafanacloud-prom and
+grafanacloud-logs. Adapt the datasource UIDs for another stack. Select the
+development or pilot instance to exclude validation traffic. The default
+standalone instance is local. Use one writer per instance. The runtime exports
+cumulative metrics every 15 seconds. Prometheus rates and increases require
+multiple samples and can miss activity before the first sample. Counts over a
+range are estimates. An empty rate chart can also indicate an idle window.
+The series reflect recorded spans, so sampling and exporter loss affect them.
+
+- mem0_operations_total tracks returned and raised add and search calls.
+- mem0_searches_total distinguishes empty results from at least one hit.
+  A hit alone does not establish retrieval quality.
+- mem0_operation_duration_seconds and mem0_stage_duration_seconds are
+  histograms. Nested stages can overlap. Do not sum them as elapsed time.
+- mem0_tokens_total counts reported input and output tokens by provider role.
+  Missing usage stays unknown. Cached and reasoning subcounts are excluded.
+- mem0_http_requests_total groups by source and HTTP status class.
+
+In Loki, search for `{service_name="mem0-python-sdk"} |= "mem0_"` and replace
+mem0_ with an X-Request-ID to locate one request. Copy the trace_id into Tempo
+or local Langfuse. The HTTP server creates its own trace root. Client-side MCP
+spans are not yet connected across process boundaries.

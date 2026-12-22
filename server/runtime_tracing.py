@@ -4,6 +4,20 @@ import logging
 from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
+_SOURCE_ALIASES = {
+    "codex": "codex",
+    "claude-code": "claude-code",
+    "claude_code": "claude-code",
+    "cursor": "cursor",
+    "openclaw": "openclaw",
+    "other": "other",
+}
+
+
+def sanitize_source(value):
+    if not isinstance(value, str):
+        return "unknown"
+    return _SOURCE_ALIASES.get(value.strip().lower(), "other")
 
 
 def _safe(action):
@@ -19,7 +33,7 @@ def _safe(action):
 
 
 @contextmanager
-def request_span(tracer, request_id, method, route):
+def request_span(tracer, request_id, method, route, source=None):
     """Activate a metadata-only root span; never record raw exception messages.
 
     Route must be a fixed route template, not a URL containing user data.
@@ -36,6 +50,7 @@ def request_span(tracer, request_id, method, route):
                     "mem0.request_id": request_id,
                     "http.request.method": method,
                     "http.route": route,
+                    "mem0.source": sanitize_source(source),
                 },
             )
         )
@@ -61,3 +76,9 @@ def request_span(tracer, request_id, method, route):
 def http_status(span, code):
     if span is not None:
         _safe(lambda: span.set_attribute("http.response.status_code", code))
+
+
+def http_route(span, route):
+    """Set a matched route template without exposing request path values."""
+    if span is not None and isinstance(route, str) and route.startswith("/"):
+        _safe(lambda: span.set_attribute("http.route", route))

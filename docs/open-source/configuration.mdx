@@ -197,6 +197,14 @@ The examples use the `memory` instance configured above. The standalone Node
 `mem0ai/tracing` entry point also exports these lifecycle functions plus
 `traceRuntimeObject` and `instrumentRuntimeClient` for direct model clients.
 Build the current checkout before using that new entry point.
+Python also supports a local OTLP/HTTP collector. Set `MEM0_RUNTIME_TRACING=true`
+and `MEM0_OTLP_TRACES_ENDPOINT=http://127.0.0.1:14319/v1/traces` to send
+operation, storage and provider spans to a local Alloy receiver. Inside Docker
+Desktop use `host.docker.internal` instead of `127.0.0.1`. Leave both Langfuse
+keys unset for collector-only export or supply both for simultaneous local
+Langfuse export. Keep cloud credentials on the collector. A collector can
+forward metadata outside the machine, so review its destination and filters.
+
 Python's `trace_call` and Node's `withRuntimeSpan` cover custom provider boundaries.
 Owned exporters are shut down; application-owned tracing globals are not replaced.
 
